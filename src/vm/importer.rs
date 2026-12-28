@@ -1,5 +1,5 @@
 pub mod general_view_model {
-    use crate::{save::save::save::Save, util::validator::validator::Validator, vm::{slot::slot_view_model::SlotViewModel, vm::vm::ViewModel}};
+    use crate::{save::save::save::{Save, SaveType}, util::validator::validator::Validator, vm::{slot::slot_view_model::SlotViewModel, vm::vm::ViewModel}};
 
     #[derive(Default, Clone)]
     pub struct Character {
@@ -74,6 +74,10 @@ pub mod general_view_model {
             let mut from_slot = self.from_save.save_type.get_slot(self.selected_from_index).clone();
             let to_slot = to_save.save_type.get_slot(self.selected_to_index);
             from_slot.ver = to_slot.ver;
+            // PSN saves must not carry a PC SteamID in character slots.
+            if matches!(to_save.save_type, SaveType::PlayStation(_)) {
+                from_slot.steam_id = 0;
+            }
 
             // Save Slot
             to_save.save_type.set_slot(self.selected_to_index, &from_slot);

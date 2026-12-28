@@ -56,7 +56,9 @@ pub mod save {
                 SaveType::PC(pc_save) => {
                     pc_save.save_slots[index].save_slot.steam_id
                 }
-                SaveType::PlayStation(_) => 0,
+                SaveType::PlayStation(ps_save) => {
+                    ps_save.save_slots[index].steam_id
+                }
             }
         }
 
@@ -948,7 +950,7 @@ pub mod save {
 
 #[cfg(test)]
 mod tests {
-    use crate::save::save::save::Save;
+    use crate::save::save::save::{Save, SaveType};
     use crate::write::write::Write;
     use std::path::PathBuf;
 
@@ -1006,6 +1008,90 @@ mod tests {
             return;
         }
         roundtrip(&path_str);
+    }
+
+    #[test]
+    fn test_pc_roundtrip_no_modify() {
+        let Ok(path_str) = std::env::var("ER_TEST_SAVE_PC") else {
+            eprintln!("skipping: set ER_TEST_SAVE_PC=<path> to run");
+            return;
+        };
+        let path = PathBuf::from(&path_str);
+        if !path.exists() {
+            eprintln!("skipping: ER_TEST_SAVE_PC points to missing file: {}", path.display());
+            return;
+        }
+        roundtrip(&path_str);
+    }
+
+    #[test]
+    fn test_ps_character_steam_id_is_zeroed() {
+        use crate::save::playstation::ps_save::PSSave;
+
+        let pc_steam_id = 0x0110_0001_32b0_64d8;
+        let mut save_type = SaveType::PlayStation(PSSave::default());
+        if let SaveType::PlayStation(ps_save) = &mut save_type {
+            ps_save.save_slots[0].steam_id = pc_steam_id;
+        }
+        assert_eq!(save_type.get_character_steam_id(0), pc_steam_id);
+        save_type.set_character_steam_id(0, pc_steam_id);
+        assert_eq!(save_type.get_character_steam_id(0), 0);
+    }
+
+    #[test]
+    fn test_pc_to_ps_import_clears_steam_id() {
+        use crate::vm::importer::general_view_model::ImporterViewModel;
+        use crate::vm::vm::vm::ViewModel;
+
+        let (Ok(ps_path), Ok(pc_path)) =
+            (std::env::var("ER_TEST_SAVE_PS"), std::env::var("ER_TEST_SAVE_PC"))
+        else {
+            eprintln!("skipping: set ER_TEST_SAVE_PS and ER_TEST_SAVE_PC to run");
+            return;
+        };
+        let (ps_path, pc_path) = (PathBuf::from(ps_path), PathBuf::from(pc_path));
+        if !ps_path.exists() || !pc_path.exists() {
+            eprintln!("skipping: ER_TEST_SAVE_PS or ER_TEST_SAVE_PC missing");
+            return;
+        }
+
+        let mut to_save = Save::from_path(&ps_path).expect("failed to load PS save");
+        let from_save = Save::from_path(&pc_path).expect("failed to load PC save");
+        let mut vm = ViewModel::from_save(&to_save);
+        assert_eq!(vm.active, Some(true));
+
+        let mut importer = ImporterViewModel::new(from_save, &vm);
+        assert!(importer.valid);
+        let src = importer
+            .from_list
+            .iter()
+            .position(|c| c.active)
+            .expect("PC save needs an active character");
+        let dst = importer
+            .to_list
+            .iter()
+            .position(|c| c.active)
+            .expect("PS save needs an active slot");
+        importer.selected_from_index = src;
+        importer.selected_to_index = dst;
+        importer.import_character(&mut to_save, &mut vm);
+
+        assert_eq!(
+            to_save.save_type.get_character_steam_id(dst),
+            0,
+            "imported character must not keep PC SteamID"
+        );
+        assert_eq!(to_save.save_type.get_global_steam_id(), 0);
+
+        vm.update_save(&mut to_save.save_type);
+        assert_eq!(to_save.save_type.get_character_steam_id(dst), 0);
+        let bytes = to_save.write().expect("failed to serialize imported save");
+        let tmp = std::env::temp_dir().join("er_save_editor_ps_import_steam_test.dat");
+        std::fs::write(&tmp, &bytes).expect("failed to write temp save");
+        let reloaded = Save::from_path(&tmp).expect("failed to reload imported save");
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(reloaded.save_type.get_character_steam_id(dst), 0);
+        assert_eq!(reloaded.save_type.get_global_steam_id(), 0);
     }
 
     // End-to-end: add a key item through the inventory VM, persist, reload and
@@ -1257,4 +1343,3 @@ mod tests {
         assert_eq!(save2.save_type.get_profile_summary(1).level, 700);
     }
 }
-

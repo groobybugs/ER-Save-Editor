@@ -2,6 +2,18 @@ use crate::{read::read::Read, write::write::Write};
 use binary_reader::BinaryReader;
 use std::io;
 
+const GAITEM_COUNT_OLD: usize = 0x13FE;
+const GAITEM_COUNT_NEW: usize = 0x1400;
+const GAITEM_VERSION_BREAK: u32 = 81;
+
+fn gaitem_count(ver: u32) -> usize {
+    if ver > 0 && ver <= GAITEM_VERSION_BREAK {
+        GAITEM_COUNT_OLD
+    } else {
+        GAITEM_COUNT_NEW
+    }
+}
+
 #[derive(Clone)]
 pub struct WorldAreaTime {
     unk0: i32,
@@ -1560,10 +1572,13 @@ pub struct SaveSlot {
     _0x1_1: u8,
     _unk_lists: Vec<UknownList>,
     pub player_coords: PlayerCoords,
-    _game_man_unkown_values: [u8; 0xf],
-    _0x1_2: u32,
+    game_man_0x5be: u8,
+    game_man_0x5bf: u8,
+    spawn_point_entity_id: u32,
+    game_man_0xb64: u32,
     temp_spawn_point_entity_id: u32,
     game_man_0xcb3: u8,
+    _0x1_2: u32,
     _cs_net_data_chunks: Vec<u8>,
     pub world_area_weather: WorldAreaWeather,
     pub world_area_time: WorldAreaTime,
@@ -1614,10 +1629,13 @@ impl Default for SaveSlot {
             _0x1d: [0x0; 0x1d],
             _unk_lists: Vec::new(),
             player_coords: PlayerCoords::default(),
-            _game_man_unkown_values: [0x0; 0xf],
-            _0x1_2: 0,
+            game_man_0x5be: 0,
+            game_man_0x5bf: 0,
+            spawn_point_entity_id: 0,
+            game_man_0xb64: 0,
             temp_spawn_point_entity_id: 0,
             game_man_0xcb3: 0,
+            _0x1_2: 0,
             _cs_net_data_chunks: vec![0x0; 0x20000],
             world_area_weather: WorldAreaWeather::default(),
             world_area_time: WorldAreaTime::default(),
@@ -1648,7 +1666,7 @@ impl Read for SaveSlot {
         save_slot._0x18.copy_from_slice(br.read_bytes(0x18)?);
 
         // GaItem
-        for i in 0..0x1400 {
+        for i in 0..gaitem_count(save_slot.ver) {
             save_slot.ga_items[i] = GaItem::read(br)?;
         }
 
@@ -1747,13 +1765,10 @@ impl Read for SaveSlot {
         // Player Coordinates
         save_slot.player_coords = PlayerCoords::read(br)?;
 
-        save_slot
-            ._game_man_unkown_values
-            .copy_from_slice(br.read_bytes(0xf)?);
-
-        save_slot._0x1_2 = br.read_u32()?;
-        // Value should always be 2 for active accounts. 0 for empty ones.
-        assert!(save_slot._0x1_2 == 2 || save_slot._0x1_2 == 0);
+        save_slot.game_man_0x5be = br.read_u8()?;
+        save_slot.game_man_0x5bf = br.read_u8()?;
+        save_slot.spawn_point_entity_id = br.read_u32()?;
+        save_slot.game_man_0xb64 = br.read_u32()?;
 
         // Fields only present in save version 65 and later
         if save_slot.ver >= 65 {
@@ -1764,6 +1779,10 @@ impl Read for SaveSlot {
         if save_slot.ver >= 66 {
             save_slot.game_man_0xcb3 = br.read_u8()?;
         }
+
+        save_slot._0x1_2 = br.read_u32()?;
+        // Value should always be 2 for active accounts. 0 for empty ones.
+        assert!(save_slot._0x1_2 == 2 || save_slot._0x1_2 == 0);
 
         save_slot
             ._cs_net_data_chunks
@@ -1805,7 +1824,7 @@ impl Write for SaveSlot {
         bytes.extend(self._0x18);
 
         // GaItem
-        for i in 0..0x1400 {
+        for i in 0..gaitem_count(self.ver) {
             bytes.extend(self.ga_items[i].write()?);
         }
 
@@ -1897,9 +1916,10 @@ impl Write for SaveSlot {
         // Player Coordinates
         bytes.extend(self.player_coords.write()?);
 
-        bytes.extend(self._game_man_unkown_values);
-
-        bytes.extend(self._0x1_2.to_le_bytes());
+        bytes.push(self.game_man_0x5be);
+        bytes.push(self.game_man_0x5bf);
+        bytes.extend(self.spawn_point_entity_id.to_le_bytes());
+        bytes.extend(self.game_man_0xb64.to_le_bytes());
 
         // Fields only present in save version 65 and later
         if self.ver >= 65 {
@@ -1910,6 +1930,8 @@ impl Write for SaveSlot {
         if self.ver >= 66 {
             bytes.push(self.game_man_0xcb3);
         }
+
+        bytes.extend(self._0x1_2.to_le_bytes());
 
         // CSNetMan
         bytes.extend(self._cs_net_data_chunks.to_vec());
@@ -2036,5 +2058,92 @@ mod tests {
             out[pos + 100..].iter().all(|b| *b == 0),
             "only zero padding may follow the preserved tail"
         );
+    }
+
+    /// Regression test for the SaveSlot tail layout: the duplicate
+    /// temp_spawn/game_man reads used to add 5 extra bytes before NetMan,
+    /// shifting world_area_weather/time, base_version, steam_id and all
+    /// following fields. That made PC saves write their SteamID into the
+    /// wrong bytes and left the real SteamID untouched on PS imports.
+    #[test]
+    fn save_slot_tail_fields_align_with_game_layout() {
+        let mut slot = sized_slot();
+        slot.ver = 211;
+        slot.game_man_0x5be = 0;
+        slot.game_man_0x5bf = 0;
+        slot.spawn_point_entity_id = 0x00b7_e9d6;
+        slot.game_man_0xb64 = 0;
+        slot.temp_spawn_point_entity_id = 0;
+        slot.game_man_0xcb3 = 0;
+        slot._0x1_2 = 2;
+        slot.world_area_weather.unk0 = 12;
+        slot.world_area_weather.unk1 = 1748;
+        slot.world_area_weather.unk2 = 0;
+        slot.world_area_time.unk0 = 9;
+        slot.world_area_time.unk1 = 21;
+        slot.world_area_time.unk2 = 37;
+        slot._0x10_1 = [0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
+                        0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f, 0x50];
+        slot.steam_id = 0x0110_0001_32b0_64d8;
+
+        let out = slot.write().expect("slot must serialize");
+        assert_eq!(out.len(), 0x280000);
+        let marker = slot._0x10_1;
+        let pos = out
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .expect("base version marker must be serialized");
+        assert_eq!(
+            &out[pos + 16..pos + 24],
+            &slot.steam_id.to_le_bytes(),
+            "steam_id must immediately follow the 16-byte base version"
+        );
+        assert_eq!(
+            &out[pos - 24..pos],
+            &[
+                0x0c, 0, 0, 0, 0xd4, 0x06, 0, 0, 0, 0, 0, 0,
+                9, 0, 0, 0, 21, 0, 0, 0, 37, 0, 0, 0,
+            ]
+        );
+
+        let mut br = BinaryReader::from_u8(&out);
+        br.set_endian(binary_reader::Endian::Little);
+        let parsed = SaveSlot::read(&mut br).expect("serialized slot must parse");
+        assert_eq!(parsed.steam_id, slot.steam_id);
+        assert_eq!(parsed.world_area_time.unk0, 9);
+        assert_eq!(parsed.world_area_time.unk1, 21);
+        assert_eq!(parsed.world_area_time.unk2, 37);
+        assert_eq!(parsed._0x10_1, slot._0x10_1);
+        assert_eq!(parsed._0x1_2, 2);
+        assert_eq!(parsed.game_man_0x5be, 0);
+        assert_eq!(parsed.game_man_0x5bf, 0);
+        assert_eq!(parsed.spawn_point_entity_id, 0x00b7_e9d6);
+        assert_eq!(parsed.game_man_0xb64, 0);
+        assert_eq!(parsed.temp_spawn_point_entity_id, 0);
+        assert_eq!(parsed.game_man_0xcb3, 0);
+    }
+
+    #[test]
+    fn old_slot_version_uses_5118_gaitems() {
+        let mut slot = sized_slot();
+        slot.ver = 81;
+        slot._0x10_1 = [0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68,
+                        0x69, 0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f, 0x70];
+        slot.steam_id = 0x0110_0001_32b0_64d8;
+
+        let out = slot.write().expect("old-version slot must serialize");
+        let marker = slot._0x10_1;
+        let pos = out
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .expect("base version marker must be serialized");
+        assert_eq!(&out[pos + 16..pos + 24], &slot.steam_id.to_le_bytes());
+
+        let mut br = BinaryReader::from_u8(&out);
+        br.set_endian(binary_reader::Endian::Little);
+        let parsed = SaveSlot::read(&mut br).expect("old-version slot must parse");
+        assert_eq!(parsed.ver, 81);
+        assert_eq!(parsed.steam_id, slot.steam_id);
+        assert_eq!(parsed._0x10_1, slot._0x10_1);
     }
 }
