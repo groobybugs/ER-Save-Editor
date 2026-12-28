@@ -73,6 +73,7 @@ pub struct App {
     pending_backup_name: Option<String>,
     save_error: Option<String>,
     save_status: Option<String>,
+    save_warning: Option<String>,
     zoom: f32,
     /// Zoom factor actually applied to the UI. The settings slider edits
     /// `zoom` without applying it live (applying mid-drag rescales the
@@ -99,6 +100,7 @@ impl App {
             pending_backup_name: None,
             save_error: None,
             save_status: None,
+            save_warning: None,
             zoom,
             zoom_applied: zoom,
         }
@@ -107,13 +109,23 @@ impl App {
     fn open(&mut self, path: PathBuf) {
         match Save::from_path(&path) {
             Ok(save) => {
+                let warnings = save.save_type.warnings().to_vec();
                 self.vm = ViewModel::from_save(&save);
                 self.save = save;
                 self.picked_path = path.clone();
                 self.save_error = None;
                 self.save_status = Some(format!("Loaded {}", path.display()));
+                self.save_warning = if warnings.is_empty() {
+                    None
+                } else {
+                    Some(format!(
+                        "Warning: this save may be damaged or partially unsupported.\n{}",
+                        warnings.join("\n")
+                    ))
+                };
             }
             Err(e) => {
+                self.save_warning = None;
                 self.save_error = Some(format!("Failed to read save: {}", e));
             }
         }
@@ -556,8 +568,8 @@ ui.ctx().input(|i| {
             }
         }
 
-        // Status / error toasts
-        if self.save_error.is_some() || self.save_status.is_some() {
+        // Status / error / warning toasts
+        if self.save_error.is_some() || self.save_status.is_some() || self.save_warning.is_some() {
             egui::Window::new("Notice")
                 .collapsible(false)
                 .resizable(false)
@@ -566,12 +578,18 @@ ui.ctx().input(|i| {
                     if let Some(err) = &self.save_error {
                         ui.label(RichText::new(err).color(Color32::DARK_RED));
                     }
+                    if let Some(warning) = &self.save_warning {
+                        ui.label(
+                            RichText::new(warning).color(Color32::from_rgb(230, 180, 60)),
+                        );
+                    }
                     if let Some(msg) = &self.save_status {
                         ui.label(RichText::new(msg).color(Color32::from_rgb(120, 200, 120)));
                     }
                     if ui.button("Dismiss").clicked() {
                         self.save_error = None;
                         self.save_status = None;
+                        self.save_warning = None;
                     }
                 });
         }

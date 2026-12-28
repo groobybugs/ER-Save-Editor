@@ -1299,7 +1299,12 @@ impl Read for PlayerGameData {
 
         // Gender
         player_game_data.gender = br.read_u8()?;
-        assert!(player_game_data.gender == 0 || player_game_data.gender == 1);
+        if player_game_data.gender != 0 && player_game_data.gender != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid gender byte: {}", player_game_data.gender),
+            ));
+        }
 
         // ArcheType
         player_game_data.arche_type = br.read_u8()?;
@@ -1588,6 +1593,7 @@ pub struct SaveSlot {
     _cs_dlc: [u8; 0x32],
     _0x80: [u8; 0x80],
     _rest: Vec<u8>,
+    _raw_fallback: Option<Vec<u8>>,
 }
 
 impl Default for SaveSlot {
@@ -1645,6 +1651,7 @@ impl Default for SaveSlot {
             _cs_dlc: [0x0; 0x32],
             _0x80: [0x0; 0x80],
             _rest: Default::default(),
+            _raw_fallback: None,
         }
     }
 }
@@ -1782,7 +1789,12 @@ impl Read for SaveSlot {
 
         save_slot._0x1_2 = br.read_u32()?;
         // Value should always be 2 for active accounts. 0 for empty ones.
-        assert!(save_slot._0x1_2 == 2 || save_slot._0x1_2 == 0);
+        if save_slot._0x1_2 != 2 && save_slot._0x1_2 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid GameMan value: {}", save_slot._0x1_2),
+            ));
+        }
 
         save_slot
             ._cs_net_data_chunks
@@ -1812,8 +1824,50 @@ impl Read for SaveSlot {
     }
 }
 
+impl SaveSlot {
+    pub fn from_raw_fallback(raw: Vec<u8>) -> Self {
+        let mut slot = SaveSlot::default();
+        slot.ver = if raw.len() >= 4 {
+            u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]])
+        } else {
+            0
+        };
+        slot._raw_fallback = Some(raw);
+        slot
+    }
+
+    pub fn is_damaged(&self) -> bool {
+        self._raw_fallback.is_some()
+    }
+}
+
+/// Parse one fixed-size slot slice. On error (or panic in a damaged slot),
+/// return a placeholder that preserves the original raw bytes on write.
+pub fn parse_slot_or_fallback(raw: Vec<u8>) -> (SaveSlot, Option<String>) {
+    let mut slot_br = BinaryReader::from_u8(&raw);
+    slot_br.set_endian(binary_reader::Endian::Little);
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        SaveSlot::read(&mut slot_br)
+    }));
+    match parsed {
+        Ok(Ok(slot)) => (slot, None),
+        Ok(Err(e)) => (SaveSlot::from_raw_fallback(raw), Some(e.to_string())),
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "slot parser panicked".to_string());
+            (SaveSlot::from_raw_fallback(raw), Some(msg))
+        }
+    }
+}
+
 impl Write for SaveSlot {
     fn write(&self) -> Result<Vec<u8>, io::Error> {
+        if let Some(raw) = &self._raw_fallback {
+            return Ok(raw.clone());
+        }
         let mut bytes: Vec<u8> = Vec::new();
 
         bytes.extend(self.ver.to_le_bytes());
@@ -2145,5 +2199,22 @@ mod tests {
         assert_eq!(parsed.ver, 81);
         assert_eq!(parsed.steam_id, slot.steam_id);
         assert_eq!(parsed._0x10_1, slot._0x10_1);
+    }
+
+    #[test]
+    fn damaged_slot_parse_falls_back_and_preserves_raw_bytes() {
+        let raw = vec![0xAAu8; 0x280000];
+        let (slot, warning) = parse_slot_or_fallback(raw.clone());
+        assert!(slot.is_damaged());
+        assert!(warning.is_some());
+        assert_eq!(slot.write().expect("fallback must write"), raw);
+
+        let mut valid = sized_slot();
+        valid.steam_id = 0x0110_0001_32b0_64d8;
+        let valid_raw = valid.write().expect("valid slot must serialize");
+        let (parsed, warning) = parse_slot_or_fallback(valid_raw.clone());
+        assert!(!parsed.is_damaged());
+        assert!(warning.is_none());
+        assert_eq!(parsed.write().expect("parsed slot must write"), valid_raw);
     }
 }

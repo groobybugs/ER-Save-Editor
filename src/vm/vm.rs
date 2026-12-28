@@ -72,10 +72,18 @@ pub mod vm {
             // Get active characters
             for (index, active) in save.save_type.active_slots().iter().enumerate() {
                 if *active {
+                    if save.save_type.get_slot(index).is_damaged() {
+                        continue;
+                    }
                     vm.profile_summary[index] = ProfileSummaryViewModel::from_save(
                         &save.save_type.get_profile_summary(index),
                     );
                     vm.slots[index] = SlotViewModel::from_save(&save.save_type.get_slot(index));
+                }
+            }
+            if !vm.profile_summary[vm.index].active {
+                if let Some(first) = (0..0xA).find(|&i| vm.profile_summary[i].active) {
+                    vm.index = first;
                 }
             }
 
@@ -92,6 +100,9 @@ pub mod vm {
             // Update data for each character
             for (i, active) in save_type.active_slots().iter().enumerate() {
                 if *active {
+                    if save_type.get_slot(i).is_damaged() {
+                        continue;
+                    }
                     // Update Steam ID
                     save_type.set_character_steam_id(i, steam_id);
 

@@ -9,6 +9,9 @@ pub mod validator {
             // Get active characters
             for (index, active) in save.save_type.active_slots().iter().enumerate() {
                 if *active {
+                    if save.save_type.get_slot(index).is_damaged() {
+                        continue;
+                    }
                     if !Self::is_weapons_valid(save, index) {println!("is_weapons_valid"); return false; }
                     if !Self::is_items_valid(save, index) {println!("is_items_valid"); return false; }
                     if !Self::is_armor_valid(save, index) {println!("is_armor_valid"); return false; }

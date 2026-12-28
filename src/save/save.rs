@@ -74,6 +74,14 @@ pub mod save {
             }
         }
 
+        pub fn warnings(&self) -> &[String] {
+            match self {
+                SaveType::Unknown => &[],
+                SaveType::PC(pc_save) => &pc_save.warnings,
+                SaveType::PlayStation(ps_save) => &ps_save.warnings,
+            }
+        }
+
         pub fn set_character_name(&mut self, index: usize, character_name_str: String) {
             let mut character_name: [u16; 0x10] = [0; 0x10];
             let mut character_name2: [u16; 0x11] = [0; 0x11];
@@ -1341,5 +1349,50 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(save2.save_type.get_slot(1).player_game_data.level, 700);
         assert_eq!(save2.save_type.get_profile_summary(1).level, 700);
+    }
+
+    #[test]
+    fn test_damaged_slot_loads_with_warning_and_is_preserved() {
+        use crate::vm::vm::vm::ViewModel;
+
+        let Ok(path_str) = std::env::var("ER_TEST_SAVE_PS") else {
+            eprintln!("skipping: set ER_TEST_SAVE_PS=<path> to run");
+            return;
+        };
+        let path = PathBuf::from(&path_str);
+        if !path.exists() {
+            eprintln!("skipping: ER_TEST_SAVE_PS points to missing file");
+            return;
+        }
+
+        let original = std::fs::read(&path).expect("failed to read original");
+        let base = Save::from_path(&path).expect("failed to load base save");
+        let target = base
+            .save_type
+            .active_slots()
+            .iter()
+            .position(|a| !*a)
+            .unwrap_or(9);
+        let slot_off = 0x70 + target * 0x280000;
+        let mut damaged = original.clone();
+        damaged[slot_off..slot_off + 0x280000].fill(0xAA);
+
+        let tmp = std::env::temp_dir().join("er_save_editor_damaged_slot_test.dat");
+        std::fs::write(&tmp, &damaged).expect("failed to write damaged copy");
+        let save = Save::from_path(&tmp).expect("damaged save should still open");
+        assert!(save.save_type.get_slot(target).is_damaged());
+        assert!(
+            save.save_type
+                .warnings()
+                .iter()
+                .any(|w| w.contains(&format!("Slot {}", target + 1))),
+            "expected a warning for damaged slot {}",
+            target + 1
+        );
+        let vm = ViewModel::from_save(&save);
+        assert_eq!(vm.active, Some(true));
+        let out = save.write().expect("damaged save should serialize");
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(out, damaged, "damaged slot bytes must be preserved unchanged");
     }
 }
